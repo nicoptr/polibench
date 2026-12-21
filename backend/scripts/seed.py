@@ -8,7 +8,7 @@ Seed registry-aware allineato al modello DataRec:
 - Source/Resource derivate dal version YAML (via service reale)
 - Pipeline separate da DatasetVersion
 - Experiment agganciati a Pipeline
-- ExperimentMetric importate via CSV + MetricImportJob async
+- ExperimentMetric with synthetic values
 
 Uso:
   cd backend
@@ -20,7 +20,6 @@ Uso:
 
 import argparse
 import asyncio
-import io
 import sys
 from collections import Counter
 from dataclasses import dataclass, field
@@ -30,7 +29,6 @@ from pathlib import Path
 from typing import Any
 
 from beanie import init_beanie
-from fastapi import UploadFile
 from pymongo import AsyncMongoClient
 
 sys.path.insert(0, ".")
@@ -41,7 +39,6 @@ from app.models import DOCUMENT_MODELS
 from app.models.dataset_versions import DatasetVersion, VersionStatus
 from app.models.datasets import Dataset, TaskType, Visibility
 from app.models.experiments import Experiment, Status
-from app.models.metric_import_jobs import ImportStatus, MetricImportJob
 from app.models.metrics import Direction, Metric, Split
 from app.models.ml_models import MLModel
 from app.models.pipelines import Pipeline, PipelineStatus
@@ -51,15 +48,13 @@ from app.models.users import User, UserRole
 from app.schemas.dataset_versions import DatasetVersionCreate
 from app.schemas.datasets import DatasetCreate
 from app.schemas.experiments import ExperimentCreate
+from app.schemas.metrics import MetricCreate
 from app.schemas.ml_models import MLModelCreate
 from app.schemas.pipelines import PipelineCreate
 from app.services.dataset_versions import create_dataset_version
 from app.services.datasets import create_dataset, create_ml_model
 from app.services.experiments import create_experiment
-from app.services.metric_imports import (
-    create_metric_import_job,
-    process_metric_import_job,
-)
+from app.services.metrics import replace_experiment_metrics
 from app.services.pipelines import create_pipeline_for_version
 
 try:
@@ -82,15 +77,6 @@ class UserFixture:
     role: UserRole
     is_superuser: bool = False
     is_verified: bool = True
-
-
-@dataclass(frozen=True)
-class MetricCsvRow:
-    split: Split
-    metric: str
-    value: float
-    direction: Direction
-    k: int | None = None
 
 
 @dataclass(frozen=True)
@@ -138,7 +124,7 @@ class ExperimentFixture:
     pipeline_code: str = "P001"
     submitted_by: str = "admin"
     training_config: dict[str, Any] | None = None
-    metrics: list[MetricCsvRow] = field(default_factory=list)
+    metrics: list[MetricCreate] = field(default_factory=list)
 
 
 @dataclass(frozen=True)
@@ -227,7 +213,7 @@ def _make_dataset_fixture(
     )
 
 
-def _ranking_metrics(quality: str) -> list[MetricCsvRow]:
+def _ranking_metrics(quality: str) -> list[MetricCreate]:
     levels = {
         "baseline": {
             "ndcg@10": (0.052, 10),
@@ -246,12 +232,12 @@ def _ranking_metrics(quality: str) -> list[MetricCsvRow]:
         },
     }
     selected = levels[quality]
-    rows: list[MetricCsvRow] = []
+    rows: list[MetricCreate] = []
     for split in (Split.TEST, Split.VALIDATION):
         factor = 1.0 if split == Split.TEST else 0.94
         for metric_name, (base, k) in selected.items():
             rows.append(
-                MetricCsvRow(
+                MetricCreate(
                     split=split,
                     metric=metric_name,
                     k=k,
@@ -262,18 +248,18 @@ def _ranking_metrics(quality: str) -> list[MetricCsvRow]:
     return rows
 
 
-def _rating_metrics(quality: str) -> list[MetricCsvRow]:
+def _rating_metrics(quality: str) -> list[MetricCreate]:
     levels = {
         "baseline": {"rmse": 1.038, "mae": 0.824},
         "good": {"rmse": 0.962, "mae": 0.758},
         "best": {"rmse": 0.913, "mae": 0.717},
     }
     selected = levels[quality]
-    rows: list[MetricCsvRow] = []
+    rows: list[MetricCreate] = []
     for split in (Split.TEST, Split.VALIDATION):
         penalty = 0.0 if split == Split.TEST else 0.02
         rows.append(
-            MetricCsvRow(
+            MetricCreate(
                 split=split,
                 metric="rmse",
                 value=round(selected["rmse"] + penalty, 6),
@@ -281,7 +267,7 @@ def _rating_metrics(quality: str) -> list[MetricCsvRow]:
             )
         )
         rows.append(
-            MetricCsvRow(
+            MetricCreate(
                 split=split,
                 metric="mae",
                 value=round(selected["mae"] + penalty * 0.65, 6),
@@ -291,49 +277,49 @@ def _rating_metrics(quality: str) -> list[MetricCsvRow]:
     return rows
 
 
-def _amazon_books_tuning_metrics(ndcg_test: float) -> list[MetricCsvRow]:
+def _amazon_books_tuning_metrics(ndcg_test: float) -> list[MetricCreate]:
     ndcg_validation = round(ndcg_test * 0.95, 6)
     recall_test = round(ndcg_test * 1.75, 6)
     recall_validation = round(ndcg_validation * 1.75, 6)
     hit_test = round(ndcg_test * 2.2, 6)
     hit_validation = round(ndcg_validation * 2.2, 6)
     return [
-        MetricCsvRow(
+        MetricCreate(
             split=Split.TEST,
             metric="ndcg@10",
             value=round(ndcg_test, 6),
             direction=Direction.MAX,
             k=10,
         ),
-        MetricCsvRow(
+        MetricCreate(
             split=Split.VALIDATION,
             metric="ndcg@10",
             value=ndcg_validation,
             direction=Direction.MAX,
             k=10,
         ),
-        MetricCsvRow(
+        MetricCreate(
             split=Split.TEST,
             metric="recall@20",
             value=recall_test,
             direction=Direction.MAX,
             k=20,
         ),
-        MetricCsvRow(
+        MetricCreate(
             split=Split.VALIDATION,
             metric="recall@20",
             value=recall_validation,
             direction=Direction.MAX,
             k=20,
         ),
-        MetricCsvRow(
+        MetricCreate(
             split=Split.TEST,
             metric="hit@10",
             value=hit_test,
             direction=Direction.MAX,
             k=10,
         ),
-        MetricCsvRow(
+        MetricCreate(
             split=Split.VALIDATION,
             metric="hit@10",
             value=hit_validation,
@@ -348,8 +334,8 @@ def _ranking_custom_metrics(
     ndcg_test: float,
     recall_test: float,
     hit_test: float,
-) -> list[MetricCsvRow]:
-    rows: list[MetricCsvRow] = []
+) -> list[MetricCreate]:
+    rows: list[MetricCreate] = []
     values = {
         "ndcg@10": (ndcg_test, 10),
         "recall@20": (recall_test, 20),
@@ -359,7 +345,7 @@ def _ranking_custom_metrics(
         factor = 1.0 if split == Split.TEST else 0.95
         for metric_name, (value, k) in values.items():
             rows.append(
-                MetricCsvRow(
+                MetricCreate(
                     split=split,
                     metric=metric_name,
                     k=k,
@@ -374,27 +360,27 @@ def _rating_custom_metrics(
     *,
     rmse_test: float,
     mae_test: float,
-) -> list[MetricCsvRow]:
+) -> list[MetricCreate]:
     return [
-        MetricCsvRow(
+        MetricCreate(
             split=Split.TEST,
             metric="rmse",
             value=round(rmse_test, 6),
             direction=Direction.MIN,
         ),
-        MetricCsvRow(
+        MetricCreate(
             split=Split.VALIDATION,
             metric="rmse",
             value=round(rmse_test + 0.018, 6),
             direction=Direction.MIN,
         ),
-        MetricCsvRow(
+        MetricCreate(
             split=Split.TEST,
             metric="mae",
             value=round(mae_test, 6),
             direction=Direction.MIN,
         ),
-        MetricCsvRow(
+        MetricCreate(
             split=Split.VALIDATION,
             metric="mae",
             value=round(mae_test + 0.012, 6),
@@ -1335,9 +1321,27 @@ EXPERIMENT_FIXTURES_EDGE = [
         submitted_by="admin",
         training_config={"sampling": "uniform", "temperature": 1.0, "seed": 401},
         metrics=[
-            MetricCsvRow(Split.TEST, "ndcg@10", 0.031, Direction.MAX, k=10),
-            MetricCsvRow(Split.TEST, "recall@20", 0.059, Direction.MAX, k=20),
-            MetricCsvRow(Split.TEST, "hit@10", 0.081, Direction.MAX, k=10),
+            MetricCreate(
+                split=Split.TEST,
+                metric="ndcg@10",
+                value=0.031,
+                direction=Direction.MAX,
+                k=10,
+            ),
+            MetricCreate(
+                split=Split.TEST,
+                metric="recall@20",
+                value=0.059,
+                direction=Direction.MAX,
+                k=20,
+            ),
+            MetricCreate(
+                split=Split.TEST,
+                metric="hit@10",
+                value=0.081,
+                direction=Direction.MAX,
+                k=10,
+            ),
         ],
     ),
     ExperimentFixture(
@@ -1392,16 +1396,6 @@ FORBIDDEN_DATASET_CHARACTERISTICS_METRICS = {
 
 def _select_scenario(mode: str) -> SeedScenario:
     return SEED_SCENARIOS[SeedMode(mode)]
-
-
-def _metrics_to_csv(rows: list[MetricCsvRow]) -> str:
-    lines = ["split,metric,k,value,direction"]
-    for row in rows:
-        k_value = "" if row.k is None else str(row.k)
-        lines.append(
-            f"{row.split.value},{row.metric},{k_value},{row.value:.6f},{row.direction.value}"
-        )
-    return "\n".join(lines) + "\n"
 
 
 async def _ensure_user(fixture: UserFixture) -> User:
@@ -1601,11 +1595,7 @@ async def _sync_experiment_status(exp: Experiment, status: Status) -> None:
         await exp.save()
 
 
-async def _import_metrics_from_csv_if_needed(
-    exp: Experiment,
-    rows: list[MetricCsvRow],
-    submitter: User,
-) -> bool:
+async def _set_metrics_if_missing(exp: Experiment, rows: list[MetricCreate]) -> bool:
     if not rows:
         return False
 
@@ -1613,12 +1603,7 @@ async def _import_metrics_from_csv_if_needed(
     if already_present > 0:
         return False
 
-    upload = UploadFile(
-        io.BytesIO(_metrics_to_csv(rows).encode("utf-8")),
-        filename=f"{exp.run_name or exp.uuid}.csv",
-    )
-    job = await create_metric_import_job(exp.uuid, upload, submitter)
-    await process_metric_import_job(job.uuid)
+    await replace_experiment_metrics(exp, rows)
     return True
 
 
@@ -1697,7 +1682,6 @@ async def seed(mode: str = SeedMode.MINIMAL.value, reset: bool = False) -> None:
     if reset:
         print("reset: deleting seeded entities collections...")
         await Metric.delete_all()
-        await MetricImportJob.delete_all()
         await Experiment.delete_all()
         await Pipeline.delete_all()
         await Resource.delete_all()
@@ -1723,7 +1707,7 @@ async def seed(mode: str = SeedMode.MINIMAL.value, reset: bool = False) -> None:
     created_experiments = 0
     created_sources = 0
     created_resources = 0
-    imported_metrics_jobs = 0
+    experiments_with_new_metrics = 0
 
     print(f"mode: {mode}")
     print("datasets:")
@@ -1837,22 +1821,18 @@ async def seed(mode: str = SeedMode.MINIMAL.value, reset: bool = False) -> None:
         created_experiments += 1 if exp_created else 0
         await _sync_experiment_status(exp, fixture.status)
 
-        metrics_imported = False
+        metrics_set = False
         if fixture.status == Status.FINISHED:
-            metrics_imported = await _import_metrics_from_csv_if_needed(
-                exp,
-                fixture.metrics,
-                submitter,
-            )
-            if metrics_imported:
-                imported_metrics_jobs += 1
+            metrics_set = await _set_metrics_if_missing(exp, fixture.metrics)
+            if metrics_set:
+                experiments_with_new_metrics += 1
 
         experiments.append(exp)
         print(
             f"  - {fixture.run_name} status={fixture.status.value} "
             f"pipeline={fixture.pipeline_code} submitter={fixture.submitted_by} "
             f"({'created' if exp_created else 'existing'}, "
-            f"metrics_csv={'imported' if metrics_imported else 'skipped'})"
+            f"metrics={'set' if metrics_set else 'skipped'})"
         )
 
     issues = await _consistency_checks(dataset_versions, pipelines, experiments)
@@ -1861,9 +1841,6 @@ async def seed(mode: str = SeedMode.MINIMAL.value, reset: bool = False) -> None:
     total_sources = await Source.find_all().count()
     total_resources = await Resource.find_all().count()
     total_pipelines = await Pipeline.find_all().count()
-    completed_jobs = await MetricImportJob.find(
-        MetricImportJob.status == ImportStatus.COMPLETED
-    ).count()
 
     print("\nsummary:")
     print(f"  datasets_created: {created_datasets}")
@@ -1874,8 +1851,7 @@ async def seed(mode: str = SeedMode.MINIMAL.value, reset: bool = False) -> None:
     print(f"  pipelines_created: {created_pipelines}")
     print(f"  experiments_created: {created_experiments}")
     print(f"  experiments_by_status: {dict(status_counts)}")
-    print(f"  metric_import_jobs_created: {imported_metrics_jobs}")
-    print(f"  metric_import_jobs_completed_total: {completed_jobs}")
+    print(f"  experiments_with_new_metrics: {experiments_with_new_metrics}")
     print(f"  sources_total: {total_sources}")
     print(f"  resources_total: {total_resources}")
     print(f"  pipelines_total: {total_pipelines}")

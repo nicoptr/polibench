@@ -2,21 +2,18 @@ from uuid import UUID
 
 from fastapi import HTTPException
 
+from app.models.experiments import Experiment
 from app.models.metrics import Metric
-from app.schemas.metrics import (
-    ExperimentMetrics,
-    MetricPublic,
-    MetricsBatchCreate,
-)
+from app.schemas.metrics import ExperimentMetrics, MetricCreate, MetricPublic
 
 
-async def create_metrics_batch(data: MetricsBatchCreate) -> None:
+async def replace_experiment_metrics(
+    exp: Experiment, metrics: list[MetricCreate]
+) -> None:
     from app.models.dataset_versions import DatasetVersion
     from app.models.datasets import Dataset
     from app.models.pipelines import Pipeline
-    from app.services.experiments import get_experiment_by_uuid
 
-    exp = await get_experiment_by_uuid(data.experiment_uuid)
     dataset_version = await DatasetVersion.get(exp.dataset_version_id)
     if dataset_version is None:
         raise HTTPException(
@@ -53,9 +50,10 @@ async def create_metrics_batch(data: MetricsBatchCreate) -> None:
             value=m.value,
             direction=m.direction,
         )
-        for m in data.metrics
+        for m in metrics
     ]
 
+    await Metric.find(Metric.experiment_id == exp.id).delete()
     if documents:
         await Metric.insert_many(documents)
 

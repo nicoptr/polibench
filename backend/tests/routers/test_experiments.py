@@ -1,9 +1,8 @@
-import asyncio
-
 import pytest
 from httpx import AsyncClient
 
 from app.config.config import settings
+from tests.utils import set_experiment_metrics
 
 API = settings.API_V1_STR
 
@@ -88,40 +87,32 @@ async def test_submit_experiment_and_metrics_then_get_detail(
     assert exp_data["status"] == "queued"
     experiment_uuid = exp_data["uuid"]
 
-    metrics_resp = await client.post(
-        f"{API}/experiments/{experiment_uuid}/metrics",
-        json={
-            "experiment_uuid": experiment_uuid,
-            "metrics": [
-                {
-                    "split": "test",
-                    "metric": "ndcg@10",
-                    "k": 10,
-                    "value": 0.4512,
-                    "direction": "max",
-                },
-                {
-                    "split": "test",
-                    "metric": "recall@20",
-                    "k": 20,
-                    "value": 0.3201,
-                    "direction": "max",
-                },
-                {
-                    "split": "validation",
-                    "metric": "ndcg@10",
-                    "k": 10,
-                    "value": 0.4380,
-                    "direction": "max",
-                },
-            ],
-        },
-        headers=superuser_token_headers,
+    await set_experiment_metrics(
+        experiment_uuid,
+        [
+            {
+                "split": "test",
+                "metric": "ndcg@10",
+                "k": 10,
+                "value": 0.4512,
+                "direction": "max",
+            },
+            {
+                "split": "test",
+                "metric": "recall@20",
+                "k": 20,
+                "value": 0.3201,
+                "direction": "max",
+            },
+            {
+                "split": "validation",
+                "metric": "ndcg@10",
+                "k": 10,
+                "value": 0.4380,
+                "direction": "max",
+            },
+        ],
     )
-    assert metrics_resp.status_code == 200
-    metrics_data = metrics_resp.json()
-    assert metrics_data["experiment_uuid"] == experiment_uuid
-    assert len(metrics_data["metrics_by_split"]["test"]) == 2
 
     get_resp = await client.get(f"{API}/experiments/{experiment_uuid}/metrics")
     assert get_resp.status_code == 200
@@ -135,7 +126,7 @@ async def test_submit_experiment_and_metrics_then_get_detail(
 
 
 @pytest.mark.anyio
-async def test_metric_import_csv_flow(
+async def test_setting_metrics_replaces_previous_ones(
     client: AsyncClient,
     superuser_token_headers: dict[str, str],
 ) -> None:
@@ -145,44 +136,21 @@ async def test_metric_import_csv_flow(
         superuser_token_headers,
         dataset_uuid,
     )
-    model_uuid = await _create_model(client, superuser_token_headers, name="LightGCN")
-
+    model_uuid = await _create_model(client, superuser_token_headers)
     create_resp = await client.post(
         f"{API}/experiments",
         json={"pipeline_uuid": pipeline_uuid, "model_uuid": model_uuid},
         headers=superuser_token_headers,
     )
-    assert create_resp.status_code == 200
     exp_uuid = create_resp.json()["uuid"]
+    metric = {"split": "test", "metric": "ndcg@10", "k": 10, "direction": "max"}
 
-    csv_content = (
-        "split,metric,k,value,direction\n"
-        "test,ndcg@10,10,0.44,max\n"
-        "validation,ndcg@10,10,0.41,max\n"
-    )
-    import_resp = await client.post(
-        f"{API}/experiments/{exp_uuid}/metric-import",
-        files={"file": ("metrics.csv", csv_content, "text/csv")},
-        headers=superuser_token_headers,
-    )
-    assert import_resp.status_code == 200
-    assert import_resp.json()["status"] in {"queued", "processing", "completed"}
+    await set_experiment_metrics(exp_uuid, [{**metric, "value": 0.1}])
+    await set_experiment_metrics(exp_uuid, [{**metric, "value": 0.2}])
 
-    # Allow background task to complete in tests.
-    await asyncio.sleep(0.05)
-
-    jobs_resp = await client.get(
-        f"{API}/experiments/{exp_uuid}/metric-imports",
-        headers=superuser_token_headers,
-    )
-    assert jobs_resp.status_code == 200
-    assert len(jobs_resp.json()) >= 1
-
-    metrics_resp = await client.get(f"{API}/experiments/{exp_uuid}/metrics")
-    assert metrics_resp.status_code == 200
-    by_split = metrics_resp.json()["metrics_by_split"]
-    assert "test" in by_split
-    assert by_split["test"][0]["pipeline_uuid"] == pipeline_uuid
+    resp = await client.get(f"{API}/experiments/{exp_uuid}/metrics")
+    test_metrics = resp.json()["metrics_by_split"]["test"]
+    assert [m["value"] for m in test_metrics] == [0.2]
 
 
 @pytest.mark.anyio

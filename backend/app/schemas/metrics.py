@@ -15,11 +15,6 @@ class MetricCreate(BaseModel):
     direction: Direction
 
 
-class MetricsBatchCreate(BaseModel):
-    experiment_uuid: UUID
-    metrics: list[MetricCreate]
-
-
 class MetricPublic(BaseModel):
     uuid: UUID
     experiment_uuid: UUID

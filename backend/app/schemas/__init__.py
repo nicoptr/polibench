@@ -9,7 +9,6 @@ from .dataset_versions import (
 )
 from .datasets import DatasetCreate, DatasetPublic, DatasetSummary
 from .experiments import ExperimentCreate, ExperimentPublic, ExperimentSummary
-from .metric_imports import MetricImportPublic
 from .metrics import (
     BestConfigurationGroup,
     BestConfigurationQuery,
@@ -19,7 +18,6 @@ from .metrics import (
     LeaderboardQuery,
     MetricCreate,
     MetricPublic,
-    MetricsBatchCreate,
 )
 from .ml_models import MLModelCreate, MLModelPublic, MLModelSummary
 from .pipelines import (

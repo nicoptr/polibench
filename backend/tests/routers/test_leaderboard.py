@@ -2,7 +2,11 @@ import pytest
 from httpx import AsyncClient
 
 from app.config.config import settings
-from tests.utils import create_test_user, generate_user_auth_headers
+from tests.utils import (
+    create_test_user,
+    generate_user_auth_headers,
+    set_experiment_metrics,
+)
 
 API = settings.API_V1_STR
 
@@ -83,33 +87,35 @@ pipeline:
         exp_uuid = e_resp.json()["uuid"]
         exp_uuids.append(exp_uuid)
 
-        await client.post(
-            f"{API}/experiments/{exp_uuid}/metrics",
-            json={
-                "experiment_uuid": exp_uuid,
-                "metrics": [
-                    {
-                        "split": "test",
-                        "metric": "ndcg@10",
-                        "k": 10,
-                        "value": ndcg_value,
-                        "direction": "max",
-                    },
-                    {
-                        "split": "validation",
-                        "metric": "ndcg@10",
-                        "k": 10,
-                        "value": ndcg_value - 0.02,
-                        "direction": "max",
-                    },
-                ],
-            },
-            headers=headers,
+        await set_experiment_metrics(
+            exp_uuid,
+            [
+                {
+                    "split": "test",
+                    "metric": "ndcg@10",
+                    "k": 10,
+                    "value": ndcg_value,
+                    "direction": "max",
+                },
+                {
+                    "split": "validation",
+                    "metric": "ndcg@10",
+                    "k": 10,
+                    "value": ndcg_value - 0.02,
+                    "direction": "max",
+                },
+            ],
         )
 
-    return dataset_uuid, dataset_version_uuid, pipeline_uuid, exp_uuids, {
-        "secondary_user_uuid": str(secondary_user.uuid),
-    }
+    return (
+        dataset_uuid,
+        dataset_version_uuid,
+        pipeline_uuid,
+        exp_uuids,
+        {
+            "secondary_user_uuid": str(secondary_user.uuid),
+        },
+    )
 
 
 @pytest.mark.anyio
@@ -346,30 +352,25 @@ pipeline:
     assert exp_resp.status_code == 200
     exp_uuid = exp_resp.json()["uuid"]
 
-    metrics_resp = await client.post(
-        f"{API}/experiments/{exp_uuid}/metrics",
-        json={
-            "experiment_uuid": exp_uuid,
-            "metrics": [
-                {
-                    "split": "test",
-                    "metric": "ndcg@10",
-                    "k": 10,
-                    "value": 0.5201,
-                    "direction": "max",
-                },
-                {
-                    "split": "test",
-                    "metric": "recall@20",
-                    "k": 20,
-                    "value": 0.7400,
-                    "direction": "max",
-                },
-            ],
-        },
-        headers=superuser_token_headers,
+    await set_experiment_metrics(
+        exp_uuid,
+        [
+            {
+                "split": "test",
+                "metric": "ndcg@10",
+                "k": 10,
+                "value": 0.5201,
+                "direction": "max",
+            },
+            {
+                "split": "test",
+                "metric": "recall@20",
+                "k": 20,
+                "value": 0.7400,
+                "direction": "max",
+            },
+        ],
     )
-    assert metrics_resp.status_code == 200
 
     resp = await client.post(
         f"{API}/leaderboard/best-configuration",

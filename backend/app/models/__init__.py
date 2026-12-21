@@ -1,7 +1,6 @@
 from .dataset_versions import DatasetVersion
 from .datasets import Dataset
 from .experiments import Experiment
-from .metric_import_jobs import MetricImportJob
 from .metrics import ExperimentMetric, Metric
 from .ml_models import MLModel
 from .pipelines import Pipeline
@@ -18,7 +17,6 @@ DOCUMENT_MODELS = [
     Source,
     Resource,
     Experiment,
-    MetricImportJob,
     ExperimentMetric,
     MLModel,
     Team,

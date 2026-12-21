@@ -1,11 +1,15 @@
 import random
 import string
+from typing import Any
+from uuid import UUID
 
 from httpx import AsyncClient
 
 from app.auth.auth import create_access_token, get_hashed_password
 from app.config.config import settings
-from app.models import User
+from app.models import Experiment, User
+from app.schemas.metrics import MetricCreate
+from app.services.metrics import replace_experiment_metrics
 
 
 async def get_user_auth_headers(
@@ -45,3 +49,11 @@ async def create_test_user() -> User:
     user = User(email=email, hashed_password=hashed_password, is_verified=True)
     await user.create()
     return user
+
+
+async def set_experiment_metrics(
+    experiment_uuid: str, metrics: list[dict[str, Any]]
+) -> None:
+    experiment = await Experiment.find_one(Experiment.uuid == UUID(experiment_uuid))
+    assert experiment is not None
+    await replace_experiment_metrics(experiment, [MetricCreate(**m) for m in metrics])
