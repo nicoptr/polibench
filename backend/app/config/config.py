@@ -1,4 +1,5 @@
 import secrets
+from pathlib import Path
 from typing import Literal
 
 from pydantic import AnyHttpUrl, EmailStr
@@ -50,6 +51,14 @@ class Settings(BaseSettings):
 
     # Frontend URL (used to build verification links)
     FRONTEND_URL: str = "http://localhost:5173"
+
+    # Recommendation uploads and evaluation jobs
+    RECS_STORAGE_DIR: Path = Path("/data/recommendations")
+    RECS_MAX_UPLOAD_MB: int = 200
+    # Unset: the evaluation service API rejects every request.
+    MINOS_API_TOKEN: str | None = None
+    JOB_LEASE_SECONDS: int = 180
+    JOB_MAX_ATTEMPTS: int = 3
 
 
 settings = Settings()  # type: ignore

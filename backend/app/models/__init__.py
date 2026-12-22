@@ -1,5 +1,6 @@
 from .dataset_versions import DatasetVersion
 from .datasets import Dataset
+from .evaluation_jobs import EvaluationJob
 from .experiments import Experiment
 from .metrics import ExperimentMetric, Metric
 from .ml_models import MLModel
@@ -17,6 +18,7 @@ DOCUMENT_MODELS = [
     Source,
     Resource,
     Experiment,
+    EvaluationJob,
     ExperimentMetric,
     MLModel,
     Team,

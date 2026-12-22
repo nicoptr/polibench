@@ -1,10 +1,11 @@
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
 
 from app.auth.auth import get_current_active_user, get_current_verified_user
 from app.models.metrics import Split
 from app.models.users import User
+from app.schemas.evaluation_jobs import EvaluationJobPublic
 from app.schemas.experiments import ExperimentCreate, ExperimentPublic
 from app.schemas.metrics import (
     BestConfigurationQuery,
@@ -14,6 +15,7 @@ from app.schemas.metrics import (
     LeaderboardQuery,
     MultiMetricLeaderboardEntry,
 )
+from app.services import evaluation_jobs as eval_service
 from app.services import experiments as exp_service
 from app.services import leaderboard as lb_service
 from app.services import metrics as metric_service
@@ -48,6 +50,32 @@ async def get_experiment(
 )
 async def get_experiment_metrics(experiment_uuid: UUID) -> ExperimentMetrics:
     return await metric_service.get_experiment_metrics(experiment_uuid)
+
+
+@router.post(
+    "/experiments/{experiment_uuid}/recommendations",
+    response_model=EvaluationJobPublic,
+    status_code=202,
+    tags=["evaluation"],
+)
+async def upload_recommendations(
+    experiment_uuid: UUID,
+    file: UploadFile = File(...),
+    current_user: User = Depends(get_current_verified_user),
+) -> EvaluationJobPublic:
+    return await eval_service.submit_recommendations(experiment_uuid, file, current_user)
+
+
+@router.get(
+    "/experiments/{experiment_uuid}/evaluation-jobs",
+    response_model=list[EvaluationJobPublic],
+    tags=["evaluation"],
+)
+async def list_evaluation_jobs(
+    experiment_uuid: UUID,
+    _: User = Depends(get_current_active_user),
+) -> list[EvaluationJobPublic]:
+    return await eval_service.list_evaluation_jobs(experiment_uuid)
 
 
 @router.get("/leaderboard", response_model=list[LeaderboardEntry], tags=["leaderboard"])
