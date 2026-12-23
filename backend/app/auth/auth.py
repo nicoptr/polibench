@@ -1,3 +1,4 @@
+import secrets
 from datetime import datetime, timedelta, timezone
 from typing import Any
 from uuid import UUID
@@ -5,7 +6,12 @@ from uuid import UUID
 from fastapi import Depends, HTTPException, Request, status
 from fastapi.openapi.models import OAuthFlowPassword
 from fastapi.openapi.models import OAuthFlows as OAuthFlowsModel
-from fastapi.security import OAuth2, OAuth2PasswordBearer
+from fastapi.security import (
+    HTTPAuthorizationCredentials,
+    HTTPBearer,
+    OAuth2,
+    OAuth2PasswordBearer,
+)
 from fastapi.security.utils import get_authorization_scheme_param
 from jose import JWTError, jwt
 from pwdlib import PasswordHash
@@ -74,6 +80,7 @@ oauth2_scheme = OAuth2PasswordBearer(tokenUrl=f"{settings.API_V1_STR}/login/acce
 oauth2_scheme_with_cookies = OAuth2PasswordBearerWithCookie(
     tokenUrl=f"{settings.API_V1_STR}/login/access-token"
 )
+minos_bearer = HTTPBearer(auto_error=False)
 
 
 async def authenticate_user(email: str, password: str) -> models.User | None:
@@ -156,3 +163,19 @@ def get_current_active_superuser(
             status_code=403, detail="The user doesn't have enough privileges"
         )
     return current_user
+
+
+def verify_minos_token(
+    credentials: HTTPAuthorizationCredentials | None = Depends(minos_bearer),
+) -> None:
+    expected = settings.MINOS_API_TOKEN
+    if (
+        expected is None
+        or credentials is None
+        or not secrets.compare_digest(credentials.credentials.encode(), expected.encode())
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid evaluation service token",
+            headers={"WWW-Authenticate": "Bearer"},
+        )

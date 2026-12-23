@@ -18,6 +18,7 @@ class EvaluationJob(Document):
     # Lease held by the evaluation service while the job is running.
     locked_until: datetime | None = None
     error_message: str | None = None
+    report: dict[str, int] | None = None
     created_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
     started_at: datetime | None = None
     finished_at: datetime | None = None
